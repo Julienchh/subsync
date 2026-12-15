@@ -125,25 +125,36 @@ class GestdownProvider(SubtitleProvider):
         without_the = re.sub(r"^the\s+", "", norm_key)
         if without_the in self._show_cache:
             return self._show_cache[without_the]
+        without_year = re.sub(r"\s+(?:19|20)\d{2}$", "", norm_key).strip()
+        if without_year and without_year in self._show_cache:
+            return self._show_cache[without_year]
 
-        query = urllib.parse.quote(series_name.strip())
-        url = f"{GESTDOWN_BASE_URL}/shows/search/{query}"
-        try:
-            raw, _ = self._http_get(url)
-            payload = json.loads(raw.decode("utf-8", errors="replace"))
-            shows = payload.get("shows") or []
-            for show in shows:
-                sid = show.get("id")
-                sname = _normalize_show_key(str(show.get("name") or ""))
-                if sid and (sname == norm_key or sname == without_the):
-                    self._show_cache[norm_key] = str(sid)
-                    return str(sid)
-            if shows and shows[0].get("id"):
-                sid = str(shows[0]["id"])
-                self._show_cache[norm_key] = sid
-                return sid
-        except Exception:
-            pass
+        query_candidates = [series_name.strip()]
+        stripped_year = re.sub(r"\s*[\(\[]?(?:19|20)\d{2}[\)\]]?\s*$", "", series_name.strip()).strip()
+        if stripped_year and stripped_year not in query_candidates:
+            query_candidates.append(stripped_year)
+
+        for q_raw in query_candidates:
+            query = urllib.parse.quote(q_raw)
+            url = f"{GESTDOWN_BASE_URL}/shows/search/{query}"
+            try:
+                raw, _ = self._http_get(url)
+                payload = json.loads(raw.decode("utf-8", errors="replace"))
+                shows = payload.get("shows") or []
+                q_norm = _normalize_show_key(q_raw)
+                q_no_the = re.sub(r"^the\s+", "", q_norm)
+                for show in shows:
+                    sid = show.get("id")
+                    sname = _normalize_show_key(str(show.get("name") or ""))
+                    if sid and sname in (norm_key, without_the, q_norm, q_no_the):
+                        self._show_cache[norm_key] = str(sid)
+                        return str(sid)
+                if shows and shows[0].get("id"):
+                    sid = str(shows[0]["id"])
+                    self._show_cache[norm_key] = sid
+                    return sid
+            except Exception:
+                pass
         return None
 
     def search_subtitles(

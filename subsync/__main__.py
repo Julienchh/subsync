@@ -45,7 +45,7 @@ def subsync(argv=None):
             open_browser=gui_args.get('open_browser', True),
         )
 
-    if args.get('subcommand') in ('batch', 'series'):
+    if args.get('subcommand') in ('batch', 'series', 'mux'):
         return cli(**args)
 
     if not args.get('cli'):
@@ -105,7 +105,7 @@ def gui(sync=None, fromFile=None, batch=False, options={}, **args):
         settings().save()
 
 
-def cli(sync=None, fromFile=None, verbose=1, offline=False, options={}, subcommand=None, batch_args=None, series_args=None, **args):
+def cli(sync=None, fromFile=None, verbose=1, offline=False, options={}, subcommand=None, batch_args=None, series_args=None, mux_args=None, **args):
     from subsync import cli as cli_mod
 
     if sys.platform == 'win32':
@@ -129,6 +129,9 @@ def cli(sync=None, fromFile=None, verbose=1, offline=False, options={}, subcomma
 
     if subcommand == 'series':
         return cli_mod.runSeriesCommand(series_args or {}, verbosity=verbose)
+
+    if subcommand == 'mux':
+        return cli_mod.runMuxCommand(mux_args or {}, verbosity=verbose)
 
     try:
         tasks = _loadTasks(sync, fromFile)

@@ -101,6 +101,44 @@ class Synchronizer(object):
             if self._stop_requested or (self._runCb and not self._runCb()):
                 return
 
+            window_size = float(self.options.get('windowSize', 1800.0) or 1800.0)
+            allow_drift = bool(self.options.get('allowDrift', True))
+
+            pp_res = None
+            if (self.ref.type or '').startswith('audio') or not self.ref.type:
+                try:
+                    from subsync.synchro import pixel_perfect
+                    pp_res = pixel_perfect.synchronize_pixel_perfect(
+                        subs=sub_obj,
+                        ref_path=self.ref.path,
+                        sub_lang=self.sub.lang,
+                        ref_lang=self.ref.lang,
+                        ref_stream=self.ref.no,
+                        max_offset_s=window_size,
+                        allow_drift=allow_drift,
+                        fps=self.ref.fps,
+                    )
+                except Exception as pp_err:
+                    logger.debug('pixel_perfect fallback to VAD aligner: %r', pp_err)
+                    pp_res = None
+
+            if pp_res is not None:
+                new_stats = gizmo.CorrelationStats(
+                    correlated=True,
+                    factor=0.96,
+                    points=int(pp_res['anchors_count']),
+                    maxDistance=0.02,
+                    formula=pp_res['formula'],
+                )
+                with self.statsLock:
+                    self._pp_synced_subs = pp_res['synced_subs']
+                    self._ref_envelope = None
+                    self._ref_intervals = None
+                    self.stats = new_stats
+                    self.effortBegin = 0.0
+                    self._progress = 1.0
+                return
+
             try:
                 ref_envelope, ref_intervals = vad.extract_speech_envelope(
                     self.ref.path,
@@ -120,9 +158,6 @@ class Synchronizer(object):
             with self.statsLock:
                 self._progress = 0.7
 
-            window_size = float(self.options.get('windowSize', 1800.0) or 1800.0)
-            allow_drift = bool(self.options.get('allowDrift', True))
-
             align_res = aligner.align_intervals_and_envelopes(
                 sub_intervals=sub_intervals,
                 ref_envelope=ref_envelope,
@@ -141,6 +176,7 @@ class Synchronizer(object):
             )
 
             with self.statsLock:
+                self._pp_synced_subs = None
                 self._ref_envelope = ref_envelope
                 self._ref_intervals = ref_intervals
                 self.stats = new_stats
@@ -205,9 +241,12 @@ class Synchronizer(object):
 
     def getSynchronizedSubtitles(self):
         with self.statsLock:
+            pp_synced = getattr(self, '_pp_synced_subs', None)
             formula = self.stats.formula
             ref_env = getattr(self, '_ref_envelope', None)
             ref_ivs = getattr(self, '_ref_intervals', None)
+        if pp_synced is not None:
+            return pp_synced.clone() if hasattr(pp_synced, 'clone') else pp_synced
         synced = self.subtitlesCollector.getSynchronizedSubtitles(formula)
         if ref_env and len(ref_env) >= int(300.0 * vad.FRAME_HZ):
             try:

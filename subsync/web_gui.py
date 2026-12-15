@@ -879,21 +879,32 @@ class _JobManager:
                 "--report-json",
                 str(report_file),
             ]
-            if mode == "series":
-                cmd.extend(["--provider", provider])
-                if workers > 0:
-                    cmd.extend(["--workers", str(workers)])
-                if payload.get("season"):
-                    cmd.extend(["--season", str(payload["season"]).strip()])
-                if payload.get("episodes"):
-                    cmd.extend(["--episodes", str(payload["episodes"]).strip()])
-            elif mode == "batch" and workers > 0:
-                cmd.extend(["--jobs", str(workers)])
+            if mode == "mux":
+                if payload.get("backup", False):
+                    cmd.append("--backup")
+                if payload.get("remove_external", False):
+                    cmd.append("--remove-external")
+                if payload.get("dry_run", False):
+                    cmd.append("--dry-run")
+            else:
+                if mode == "series":
+                    cmd.extend(["--provider", provider])
+                    if workers > 0:
+                        cmd.extend(["--workers", str(workers)])
+                    if payload.get("season"):
+                        cmd.extend(["--season", str(payload["season"]).strip()])
+                    if payload.get("episodes"):
+                        cmd.extend(["--episodes", str(payload["episodes"]).strip()])
+                elif mode == "batch" and workers > 0:
+                    cmd.extend(["--jobs", str(workers)])
 
-            if payload.get("jellyfin", True):
-                cmd.append("--jellyfin")
-            if payload.get("force", True):
-                cmd.append("--force")
+                if payload.get("export_clean_ref", False):
+                    cmd.append("--export-clean-ref")
+                if payload.get("jellyfin", True):
+                    cmd.append("--jellyfin")
+                if payload.get("force", True):
+                    cmd.append("--force")
+
             if payload.get("recursive", False):
                 cmd.append("--recursive")
 

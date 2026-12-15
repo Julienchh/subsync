@@ -140,6 +140,7 @@ def runBatchCommand(batch_args, verbosity=1):
         matcher_mode=batch_args.get('matcher_mode') or 'auto',
         lang=batch_args.get('lang'),
         ref_lang=batch_args.get('ref_lang'),
+        export_clean_ref=bool(batch_args.get('export_clean_ref', False)),
         task_timeout=float(batch_args.get('task_timeout', 300.0)),
         continue_on_error=bool(batch_args.get('continue_on_error', True)),
         dry_run=bool(batch_args.get('dry_run', False)),
@@ -165,6 +166,7 @@ def runSeriesCommand(series_args, verbosity=1):
         series_dir=series_dir,
         target_lang=series_args.get('target_lang') or 'fr',
         ref_lang=series_args.get('ref_lang'),
+        export_clean_ref=bool(series_args.get('export_clean_ref', False)),
         provider=series_args.get('provider') or 'auto',
         opensubtitles_api_key=series_args.get('opensubtitles_api_key'),
         out_pattern=series_args.get('out_pattern') or '{ref_dir}/{ref_name}.{lang}.synced.srt',
@@ -178,6 +180,30 @@ def runSeriesCommand(series_args, verbosity=1):
         task_timeout=float(series_args.get('task_timeout', 300.0)),
         workers=int(series_args.get('workers', 0)),
         summary_json=series_args.get('summary_json'),
+        quiet=(verbosity <= 0),
+        audit_mode=bool(series_args.get('audit_mode', False)),
+        audit_fix=bool(series_args.get('audit_fix', False)),
+    )
+    return summary.exit_code
+
+
+def runMuxCommand(mux_args, verbosity=1):
+    from subsync.muxer import mux_subtitles_into_mkv
+    pr.verbosity = verbosity
+    target_path = mux_args.get('target_path')
+    if not target_path:
+        pr.println(0, '[!] missing required target MKV or directory (usage: subsync mux <DIR_OR_MKV>)')
+        return 1
+    summary = mux_subtitles_into_mkv(
+        target_path=target_path,
+        recursive=bool(mux_args.get('recursive', True)),
+        langs=mux_args.get('langs'),
+        replace_existing_lang=bool(mux_args.get('replace_existing_lang', True)),
+        default_lang=mux_args.get('default_lang', 'fr'),
+        keep_external=bool(mux_args.get('keep_external', True)),
+        backup=bool(mux_args.get('backup', False)),
+        dry_run=bool(mux_args.get('dry_run', False)),
+        summary_json=mux_args.get('summary_json'),
         quiet=(verbosity <= 0),
     )
     return summary.exit_code

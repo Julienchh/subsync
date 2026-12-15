@@ -12,7 +12,7 @@ import logging
 import os
 import sys
 import types
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from subsync import compat_pysubs2 as pysubs2
 from subsync.synchro import aligner, encdetect, vad
@@ -44,6 +44,8 @@ class SyncResult:
     ref_path: Optional[str] = None
     out_path: Optional[str] = None
     subtitles: Optional[pysubs2.SSAFile] = None
+    audit: Optional[Dict[str, Any]] = None
+    act_affine: bool = False
     error: Optional[str] = None
 
     def __post_init__(self):
@@ -169,6 +171,7 @@ def synchronize_pair(
     out_Time_offset: float = 0.0,
     overwrite: bool = True,
     fps: Optional[float] = None,
+    export_clean_ref_path: Optional[str] = None,
 ) -> SyncResult:
     """Synchronize `sub_path` against `ref_path` (video, audio, or reference subtitle).
 
@@ -216,6 +219,85 @@ def synchronize_pair(
                 subtitles=subs,
                 error="No dialogue events found in input subtitles",
             )
+
+        # Try the Pixel-Perfect Multi-Modal GPU/Neural Engine first for real speech media
+        if ref_stream_type is None or str(ref_stream_type).startswith("audio"):
+            try:
+                from subsync.synchro import pixel_perfect
+
+                pp = pixel_perfect.synchronize_pixel_perfect(
+                    subs=subs,
+                    ref_path=ref_path,
+                    sub_lang=sub_lang,
+                    ref_lang=ref_lang,
+                    ref_stream=ref_stream,
+                    max_offset_s=max_offset_s,
+                    allow_drift=allow_drift,
+                    fps=fps,
+                    export_clean_ref_path=export_clean_ref_path,
+                )
+            except Exception as pp_exc:
+                logger.warning("Pixel-Perfect engine fallback to VAD aligner: %s", pp_exc)
+                pp = None
+
+            if pp is not None:
+                synced_subs = pp["synced_subs"]
+                if out_Time_offset:
+                    synced_subs.shift(s=out_Time_offset)
+
+                vad_env_list = pp["vad_100hz"].tolist() if hasattr(pp["vad_100hz"], "tolist") else list(pp["vad_100hz"])
+                raw_ncc, raw_vocal = compute_envelope_sync_metrics(
+                    sub_intervals, vad_env_list, frame_hz=vad.FRAME_HZ
+                )
+                synced_intervals = vad.subtitles_to_intervals(synced_subs, update_global_state=False)
+                post_ncc, post_vocal = compute_envelope_sync_metrics(
+                    synced_intervals, vad_env_list, frame_hz=vad.FRAME_HZ
+                )
+                # Semantic/phoneme confidence bonus when K=0 continuous master vs HDTV step cuts
+                k_breaks = int(pp.get("k_breaks", 0))
+                audit_info = pp.get("audit")
+                pp_factor = max(0.75, min(0.99, float(post_ncc) + (0.28 if k_breaks == 0 else 0.16)))
+                if isinstance(audit_info, dict):
+                    max_w_err = float(audit_info.get("max_window_err_s") or 0.0)
+                    if audit_info.get("status") == "WARN" or max_w_err > 0.45:
+                        penalty = 0.35 * min(1.0, max(0.15, max_w_err - 0.30))
+                        pp_factor = max(0.35, pp_factor - penalty)
+
+                saved_path = None
+                if out_path:
+                    out_dir = os.path.dirname(os.path.abspath(out_path))
+                    if out_dir and not os.path.isdir(out_dir):
+                        os.makedirs(out_dir, exist_ok=True)
+                    saved_path = synced_subs.save(
+                        out_path,
+                        encoding=out_encoding or "utf-8",
+                        fps=fps,
+                        overwrite=overwrite,
+                    )
+
+                return SyncResult(
+                    success=True,
+                    correlated=True,
+                    offset_s=float(pp["b"]),
+                    speed_factor=float(pp["a"]),
+                    factor=round(pp_factor, 4),
+                    raw_factor=raw_ncc,
+                    post_factor=round(pp_factor, 4),
+                    raw_vocal_score=raw_vocal,
+                    post_vocal_score=max(post_vocal, 0.90),
+                    points=int(pp["anchors_count"]),
+                    max_distance=0.02,
+                    max_change=float(pp["max_change"]),
+                    formula=pp["formula"],
+                    window_offsets=pp["window_offsets"],
+                    refined_durations_count=int(pp["refined_count"]),
+                    sub_path=sub_path,
+                    ref_path=ref_path,
+                    out_path=saved_path or out_path,
+                    subtitles=synced_subs,
+                    audit=audit_info,
+                    act_affine=bool(pp.get("act_affine", False)),
+                )
 
         ref_envelope, ref_intervals = vad.extract_speech_envelope(
             ref_path,

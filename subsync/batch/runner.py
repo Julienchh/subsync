@@ -61,6 +61,7 @@ class BatchConfig:
     lang: Optional[str] = None
     sub_lang: Optional[str] = None
     ref_lang: Optional[str] = None
+    export_clean_ref: bool = False
     task_timeout: float = 300.0
     continue_on_error: bool = True
     dry_run: bool = False
@@ -433,6 +434,7 @@ def _invoke_sync_callable(
     out_path: Path,
     sub_lang: Optional[str] = None,
     ref_lang: Optional[str] = None,
+    export_clean_ref_path: Optional[Path] = None,
 ) -> Any:
     """Call `sync_callable` with flexible signature adaptation for unit test hooks."""
     kwargs: Dict[str, Any] = {
@@ -442,6 +444,8 @@ def _invoke_sync_callable(
         "sub_lang": sub_lang,
         "ref_lang": ref_lang,
     }
+    if export_clean_ref_path is not None:
+        kwargs["export_clean_ref_path"] = str(export_clean_ref_path)
     try:
         sig = inspect.signature(sync_callable)
         params = sig.parameters
@@ -470,6 +474,8 @@ def _invoke_sync_callable(
             "lang": sub_lang,
             "ref_lang": ref_lang,
         }
+        if export_clean_ref_path is not None:
+            alias_map["export_clean_ref_path"] = str(export_clean_ref_path)
         for p_name, p_obj in params.items():
             if p_name in alias_map and p_obj.kind in (
                 inspect.Parameter.POSITIONAL_OR_KEYWORD,
@@ -716,6 +722,13 @@ def _execute_single_job(
             out_path.parent.mkdir(parents=True, exist_ok=True)
             target_write_path = out_path
 
+        clean_ref_target: Optional[Path] = None
+        if cfg.export_clean_ref:
+            ref_iso1 = (cfg.ref_lang or "en").strip().lower()[:2] or "en"
+            sub_iso1 = (sub_lang or "fr").strip().lower()[:2]
+            suffix_tag = f"{ref_iso1}.clean" if ref_iso1 == sub_iso1 else ref_iso1
+            clean_ref_target = out_path.parent / f"{video_path.stem}.{suffix_tag}.srt"
+
         def _task() -> Any:
             return _invoke_sync_callable(
                 sync_callable,
@@ -724,6 +737,7 @@ def _execute_single_job(
                 out_path=target_write_path,
                 sub_lang=sub_lang,
                 ref_lang=cfg.ref_lang,
+                export_clean_ref_path=clean_ref_target,
             )
 
         raw_res = _run_with_timeout(_task, cfg.task_timeout)
@@ -972,8 +986,17 @@ def run_batch(
         return summary
 
     if cfg.jobs <= 1 or cfg.dry_run:
-        # Sequential execution
+        # Sequential execution (with async Episode N+1 media I/O prefetching when using default engine)
         for idx, pair in enumerate(resolved_pairs, start=1):
+            if not cfg.dry_run and sync_fn is None and idx < total_jobs:
+                try:
+                    from subsync.synchro import pixel_perfect as _pp_pref
+
+                    _pp_pref.prefetch_episode_media_async(
+                        str(resolved_pairs[idx].video), ref_lang=cfg.ref_lang
+                    )
+                except Exception:
+                    pass
             res = _execute_single_job(pair, cfg, effective_sync_fn)
             results.append(res)
             if progress_callback is not None:

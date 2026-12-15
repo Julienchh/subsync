@@ -49,6 +49,7 @@ BUILTIN_SHOW_IDS: Dict[str, int] = {
     "mr robot": 5196,
     "dark": 6543,
     "sherlock": 763,
+    "elementary": 2864,
     "fargo": 4381,
     "true detective": 4206,
     "westworld": 5920,
@@ -274,51 +275,66 @@ class Addic7edProvider(SubtitleProvider):
         if norm_key in self._show_cache:
             return self._show_cache[norm_key]
 
-        # Also check without leading "the "
+        # Also check without leading "the " and without trailing release year "(YYYY)"
         without_the = re.sub(r"^the\s+", "", norm_key)
         if without_the in self._show_cache:
             return self._show_cache[without_the]
+        without_year = re.sub(r"\s+(?:19|20)\d{2}$", "", norm_key).strip()
+        if without_year and without_year != norm_key:
+            if without_year in self._show_cache:
+                return self._show_cache[without_year]
+            without_the_year = re.sub(r"^the\s+", "", without_year)
+            if without_the_year in self._show_cache:
+                return self._show_cache[without_the_year]
+
+        query_candidates = [series_name.strip()]
+        stripped_year_query = re.sub(r"\s*[\(\[]?(?:19|20)\d{2}[\)\]]?\s*$", "", series_name.strip()).strip()
+        if stripped_year_query and stripped_year_query not in query_candidates:
+            query_candidates.append(stripped_year_query)
 
         # Dynamic Strategy 1: search.php
-        query = urllib.parse.quote_plus(series_name.strip())
-        search_url = f"{ADDIC7ED_BASE_URL}/search.php?search={query}&Submit=Search"
-        try:
-            body, _, final_url = self._http_get(search_url, referer=f"{ADDIC7ED_BASE_URL}/")
-            m_url = _SHOW_ID_URL_RE.search(final_url)
-            if m_url:
-                show_id = int(m_url.group(1))
-                self._show_cache[norm_key] = show_id
-                self._save_show_cache()
-                return show_id
-
-            html_text = body.decode("utf-8", errors="replace")
-            m_body = _SHOW_ID_URL_RE.search(html_text)
-            if m_body:
-                show_id = int(m_body.group(1))
-                self._show_cache[norm_key] = show_id
-                self._save_show_cache()
-                return show_id
-
-            # If search.php returns links to /serie/<Show_Name>/... follow the first matching link
-            serie_links = _SERIE_LINK_RE.findall(html_text)
-            if serie_links:
-                serie_path = serie_links[0]
-                if not serie_path.startswith("/"):
-                    serie_path = "/" + serie_path
-                ep_body, _, ep_final_url = self._http_get(
-                    f"{ADDIC7ED_BASE_URL}{serie_path}",
-                    referer=search_url,
-                )
-                m_ep = _SHOW_ID_URL_RE.search(ep_final_url) or _SHOW_ID_URL_RE.search(
-                    ep_body.decode("utf-8", errors="replace")
-                )
-                if m_ep:
-                    show_id = int(m_ep.group(1))
+        for q_raw in query_candidates:
+            query = urllib.parse.quote_plus(q_raw)
+            search_url = f"{ADDIC7ED_BASE_URL}/search.php?search={query}&Submit=Search"
+            try:
+                body, _, final_url = self._http_get(search_url, referer=f"{ADDIC7ED_BASE_URL}/")
+                m_url = _SHOW_ID_URL_RE.search(final_url)
+                if m_url:
+                    show_id = int(m_url.group(1))
                     self._show_cache[norm_key] = show_id
                     self._save_show_cache()
                     return show_id
-        except ProviderError:
-            pass
+
+                html_text = body.decode("utf-8", errors="replace")
+                m_body = _SHOW_ID_URL_RE.search(html_text)
+                if m_body:
+                    show_id = int(m_body.group(1))
+                    self._show_cache[norm_key] = show_id
+                    self._save_show_cache()
+                    return show_id
+
+                # If search.php returns links to /serie/<Show_Name>/... follow the first matching link
+                serie_links = _SERIE_LINK_RE.findall(html_text)
+                if serie_links:
+                    serie_path = serie_links[0]
+                    if not serie_path.startswith("/"):
+                        serie_path = "/" + serie_path
+                    ep_body, _, ep_final_url = self._http_get(
+                        f"{ADDIC7ED_BASE_URL}{serie_path}",
+                        referer=search_url,
+                    )
+                    m_ep_url = _SHOW_ID_URL_RE.search(ep_final_url) or _SHOW_ID_URL_RE.search(
+                        ep_body.decode("utf-8", errors="replace")
+                    )
+                    if m_ep_url:
+                        show_id = int(m_ep_url.group(1))
+                        self._show_cache[norm_key] = show_id
+                        self._save_show_cache()
+                        return show_id
+            except ProviderRateLimitError:
+                raise
+            except ProviderError:
+                pass
 
         # Dynamic Strategy 2: ajax_getShows.php
         try:
@@ -329,15 +345,19 @@ class Addic7edProvider(SubtitleProvider):
             html_text = body.decode("utf-8", errors="replace")
             exact_match: Optional[int] = None
             partial_match: Optional[int] = None
+            valid_keys = {norm_key, without_the}
+            if without_year:
+                valid_keys.add(without_year)
+                valid_keys.add(re.sub(r"^the\s+", "", without_year))
             for raw_id, raw_title in _OPTION_SHOW_RE.findall(html_text):
                 sid = int(raw_id)
                 if sid <= 0:
                     continue
                 opt_key = _normalize_show_key(html_lib.unescape(raw_title))
                 self._show_cache[opt_key] = sid
-                if opt_key == norm_key or opt_key == without_the:
+                if opt_key in valid_keys:
                     exact_match = sid
-                elif norm_key in opt_key and partial_match is None:
+                elif (norm_key in opt_key or (without_year and without_year in opt_key)) and partial_match is None:
                     partial_match = sid
 
             chosen = exact_match or partial_match

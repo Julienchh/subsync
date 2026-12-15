@@ -180,6 +180,18 @@ def _clean_title_tokens(raw_text: str) -> str:
     return cleaned.strip()
 
 
+def _clean_series_title(raw_text: str) -> str:
+    """Clean series title and strip trailing release-year disambiguators like '(2012)' or '[2014]'."""
+    cleaned = _clean_title_tokens(raw_text)
+    if not cleaned:
+        return ""
+    # Strip trailing parenthesized/bracketed year e.g. 'Elementary (2012)' -> 'Elementary',
+    # preserving standalone year titles like '1883' or '1923'.
+    stripped = re.sub(r"\s*[\(\[](?:19|20)\d{2}[\)\]]\s*$", "", cleaned).strip()
+    stripped = re.sub(r"^[\s\-:–—]+|[\s\-:–—]+$", "", stripped).strip()
+    return stripped if stripped else cleaned
+
+
 def _extract_tags_and_title(remainder: str) -> Tuple[Optional[str], List[str]]:
     """
     Separate the episode title and release tags from the portion of the filename
@@ -299,7 +311,7 @@ def _infer_series_and_season_from_parents(video_path: Path) -> Tuple[Optional[st
         # Check if directory has both series name and season like 'The Blacklist S1' or 'The Blacklist - Season 1'
         m_both = _SERIES_AND_SEASON_DIR_RE.match(dir_name)
         if m_both:
-            candidate_series = _clean_title_tokens(m_both.group(1))
+            candidate_series = _clean_series_title(m_both.group(1))
             if candidate_series and candidate_series.lower() not in ignored_dir_names:
                 inferred_series = candidate_series
                 if inferred_season is None:
@@ -307,7 +319,7 @@ def _infer_series_and_season_from_parents(video_path: Path) -> Tuple[Optional[st
                 break
 
         # Otherwise, treat this directory name as the series name
-        candidate_series = _clean_title_tokens(dir_name)
+        candidate_series = _clean_series_title(dir_name)
         if candidate_series and candidate_series.lower() not in ignored_dir_names:
             inferred_series = candidate_series
             break
@@ -432,7 +444,7 @@ def parse_episode_video(
         prefix_str = stem[: m_ep.start()]
         suffix_str = stem[m_ep.end() :]
 
-    series_name = _clean_title_tokens(prefix_str)
+    series_name = _clean_series_title(prefix_str)
     parent_series, parent_season = _infer_series_and_season_from_parents(path)
 
     if season is None:
